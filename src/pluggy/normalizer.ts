@@ -1,5 +1,5 @@
 import { inferBankBrand, type BankBrandInfo } from '../bank.js';
-import { providerAmountToCents } from '../money.js';
+import { formatDateInTimezone, providerAmountToCents } from '../money.js';
 
 export type AccountType = 'CHECKING' | 'SAVINGS' | 'CREDIT_CARD';
 export type LedgerKind =
@@ -53,7 +53,10 @@ export interface NormalizedTransaction {
   purchaseDate: string;
   postedDate: string;
   effectiveDate: string;
+  /** Mês de competência do lançamento (data efetiva no fuso local: compra/gasto do mês). */
   competenceMonth: string;
+  /** Mês de vencimento da fatura vinculada (quando existir); não é usado como competência. */
+  billMonth: string | null;
   descriptionRaw: string;
   descriptionNormalized: string;
   merchantName: string | null;
@@ -93,8 +96,15 @@ const BILL_PAYMENT_PATTERNS = [
   /CREDITO.*PAGAMENTO/,
   /PAGAMENTO\s+RECEBIDO/,
   /PAGAMENTO\s+COM\s+SALDO/,
-  /PAGAMENTO\s+PIX/,
   /CREDITO\s+DE\s+PARCELAMENTO/,
+];
+
+const REFUND_PATTERNS = [
+  /\bESTORNO\b/,
+  /\bREEMBOLSO\b/,
+  /\bDEVOLUCAO\b/,
+  /\bCHARGEBACK\b/,
+  /\bCASHBACK\b/,
 ];
 
 const INTERNAL_TRANSFER_PATTERNS = [
@@ -119,10 +129,16 @@ const PLUGGY_CATEGORY_PT: Record<string, string> = {
   'taxi and ride-hailing': 'Transporte & Mobilidade',
   'public transportation': 'Transporte & Mobilidade',
   'gas stations': 'Transporte & Mobilidade',
+  'vehicle maintenance': 'Transporte & Mobilidade',
+  automotive: 'Transporte & Mobilidade',
   shopping: 'Compras & Vestuário',
   clothing: 'Compras & Vestuário',
   electronics: 'Compras & Vestuário',
   'online shopping': 'Compras & Vestuário',
+  houseware: 'Compras & Vestuário',
+  'office supplies': 'Compras & Vestuário',
+  bookstore: 'Educação',
+  books: 'Educação',
   'digital services': 'Assinaturas & Streaming',
   subscriptions: 'Assinaturas & Streaming',
   streaming: 'Assinaturas & Streaming',
@@ -131,12 +147,18 @@ const PLUGGY_CATEGORY_PT: Record<string, string> = {
   utilities: 'Contas & Utilidades',
   electricity: 'Contas & Utilidades',
   internet: 'Contas & Utilidades',
+  insurance: 'Contas & Utilidades',
   healthcare: 'Saúde & Farmácia',
   pharmacy: 'Saúde & Farmácia',
+  wellness: 'Saúde & Farmácia',
+  'pet supplies and vet': 'Saúde & Farmácia',
   education: 'Educação',
+  school: 'Educação',
   housing: 'Moradia',
   rent: 'Moradia',
+  home: 'Moradia',
   entertainment: 'Lazer & Viagens',
+  leisure: 'Lazer & Viagens',
   travel: 'Lazer & Viagens',
   'loans and financing': 'Empréstimos & Financiamentos',
   'interest charged': 'Impostos & Tarifas',
@@ -151,16 +173,17 @@ const PLUGGY_CATEGORY_PT: Record<string, string> = {
 
 const HEURISTIC_CATEGORIES: Array<{ pattern: RegExp; category: string }> = [
   { pattern: /\b(IFOOD|RAPPI|AIQFOME|UBER\s*EATS|ZE\s*DELIVERY)\b/, category: 'Delivery' },
-  { pattern: /\b(UBER|99APP|99POP|CABIFY|ESTACIONA|POSTO|COMBUSTIVEL|IPIRANGA|SHELL|PETROBRAS)\b/, category: 'Transporte & Mobilidade' },
-  { pattern: /\b(SUPERMERC|MERCADO|ATACAD|CARREFOUR|ASSAI|ZAFFARI|STOK\s*CENTER|VIEZZER|BOURBON|PAO\s*DE\s*ACUCAR)\b/, category: 'Supermercado' },
+  { pattern: /\b(UBER|99APP|99POP|CABIFY|ESTACIONA|POSTO|COMBUSTIVEL|IPIRANGA|SHELL|PETROBRAS|OFICINA|MECANICA|PNEU)\b/, category: 'Transporte & Mobilidade' },
+  { pattern: /\b(AMAZON|MERCADOLIVRE|MERCADO\s*LIVRE|SHOPEE|SHEIN|MAGALU|MAGAZINE|RENNER|RIACHUELO|ZARA|NIKE|ADIDAS|CENTAURO|KABUM)\b/, category: 'Compras & Vestuário' },
+  { pattern: /\b(SUPERMERC|ATACAD|CARREFOUR|ASSAI|ZAFFARI|STOK\s*CENTER|VIEZZER|BOURBON|PAO\s*DE\s*ACUCAR|MERCADO(?!\s*(LIVRE|PAGO))\b)/, category: 'Supermercado' },
   { pattern: /\b(NETFLIX|SPOTIFY|DISNEY|MAX|HBO|PRIME\s*VIDEO|YOUTUBE|APPLE\.COM|GOOGLE\s*ONE|ICLOUD|CHATGPT|OPENAI|CLAUDE|GITHUB|CANVA|ADOBE)\b/, category: 'Assinaturas & Streaming' },
-  { pattern: /\b(FARMACIA|DROGARIA|PANVEL|SAO\s*JOAO|RAIA|DROGASIL|PACHECO|CLINICA|HOSPITAL|ODONTO|LAB)\b/, category: 'Saúde & Farmácia' },
+  { pattern: /\b(FARMACIA|DROGARIA|PANVEL|SAO\s*JOAO|RAIA|DROGASIL|PACHECO|CLINICA|HOSPITAL|ODONTO|LAB\b|PET\b|VETERIN)\b/, category: 'Saúde & Farmácia' },
   { pattern: /\b(RESTAURANTE|PADARIA|CAFE|CAFETERIA|LANCH|BURGER|PIZZA|SUSHI|BAR\b|CHURRASC|MCDONALD|BK\b|STARBUCKS)\b/, category: 'Restaurantes & Cafés' },
   { pattern: /\b(RENEGOCIACAO|EMPRESTIMO|FINANCIAMENTO|PARCELAMENTO\s+DE\s+FATURA)\b/, category: 'Empréstimos & Financiamentos' },
   { pattern: /\b(IOF|JUROS|TARIFA|MINISTERIO\s+DA\s+FAZENDA|IMPOSTO|MULTA)\b/, category: 'Impostos & Tarifas' },
-  { pattern: /\b(VIVO|CLARO|TIM|OI\b|VERO|ENERGIA|AGUA|LUZ|GAS|CONDOMINIO|ALUGUEL)\b/, category: 'Contas & Utilidades' },
-  { pattern: /\b(FACULDADE|UNIVERSIDADE|ESCOLA|CURSO|UDEMY|ALURA|SOCIEDADE\s+PORVIR)\b/, category: 'Educação' },
-  { pattern: /\b(AMAZON|MERCADOLIVRE|MERCADO\s*LIVRE|SHOPEE|SHEIN|MAGALU|MAGAZINE|RENNER|RIACHUELO|ZARA|NIKE|ADIDAS|CENTAURO|KABUM)\b/, category: 'Compras & Vestuário' },
+  { pattern: /\b(VIVO|CLARO|TIM|OI\b|VERO|ENERGIA|AGUA|LUZ|GAS|CONDOMINIO|ALUGUEL|SEGURO)\b/, category: 'Contas & Utilidades' },
+  { pattern: /\b(FACULDADE|UNIVERSIDADE|ESCOLA|CURSO|UDEMY|ALURA|SOCIEDADE\s+PORVIR|LIVRARIA|PAPELARIA)\b/, category: 'Educação' },
+  { pattern: /\b(CINEMA|TEATRO|SHOW\b|PARQUE|HOTEL|VIAGEM|LATAM|GOL\b|AZUL\b|BOOKING|AIRBNB|INGRESSO)\b/, category: 'Lazer & Viagens' },
 ];
 
 export function normalizeText(raw: string): string {
@@ -282,8 +305,9 @@ export function normalizeTransactionsForAccount(params: {
   account: NormalizedAccount;
   rawTransactions: RawPluggyTransaction[];
   billMonthById: Map<string, string>;
+  timezone?: string;
 }): NormalizedTransaction[] {
-  const { account, rawTransactions, billMonthById } = params;
+  const { account, rawTransactions, billMonthById, timezone = 'UTC' } = params;
 
   return rawTransactions.map((tx) => {
     const amountCents = Math.abs(providerAmountToCents(tx.amount));
@@ -293,18 +317,21 @@ export function normalizeTransactionsForAccount(params: {
     const descriptionNormalized = normalizeText(tx.description || descriptionRaw);
     const merchantName = (tx.merchant?.businessName || tx.merchant?.name)?.trim() || null;
 
-    const postedDate = new Date(tx.date).toISOString().slice(0, 10);
+    const postedDate = formatDateInTimezone(tx.date, timezone);
     const purchaseDate = tx.creditCardMetadata?.purchaseDate
-      ? new Date(tx.creditCardMetadata.purchaseDate).toISOString().slice(0, 10)
+      ? formatDateInTimezone(tx.creditCardMetadata.purchaseDate, timezone)
       : postedDate;
 
     const billId = tx.creditCardMetadata?.billId ?? null;
-    const competenceMonth =
-      (billId ? billMonthById.get(billId) : undefined) ?? postedDate.slice(0, 7);
+    const billMonth = billId ? (billMonthById.get(billId) ?? null) : null;
+    // Competência = mês do lançamento/compra no fuso local; vencimento da fatura fica em billMonth.
+    const competenceMonth = postedDate.slice(0, 7);
 
     const looksLikeBillPayment =
       tx.category?.toLowerCase() === 'credit card payment' ||
       BILL_PAYMENT_PATTERNS.some((re) => re.test(descriptionNormalized));
+
+    const looksLikeRefund = REFUND_PATTERNS.some((re) => re.test(descriptionNormalized));
 
     const looksLikeInternalTransfer =
       tx.category?.toLowerCase().includes('same person transfer') ||
@@ -322,7 +349,7 @@ export function normalizeTransactionsForAccount(params: {
       if (looksLikeInternalTransfer) {
         ledgerKind = 'INTERNAL_TRANSFER';
       } else if (direction === 'CREDIT') {
-        ledgerKind = 'INCOME';
+        ledgerKind = looksLikeRefund ? 'REFUND' : 'INCOME';
       } else {
         ledgerKind = looksLikeBillPayment ? 'CREDIT_CARD_PAYMENT' : 'EXPENSE';
       }
@@ -359,6 +386,7 @@ export function normalizeTransactionsForAccount(params: {
       postedDate,
       effectiveDate: postedDate,
       competenceMonth,
+      billMonth,
       descriptionRaw,
       descriptionNormalized,
       merchantName,

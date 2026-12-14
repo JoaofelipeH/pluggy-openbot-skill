@@ -21,7 +21,11 @@ export function sanitizeUntrustedText(raw: string | null | undefined, maxLen = 1
     .trim();
 
   // Neutraliza delimitadores comuns de injeção de prompt
-  text = text.replace(/<\/?[a-zA-Z0-9_-]+>/g, '').replace(/```/g, '');
+  text = text
+    .replace(/<\/?[a-zA-Z0-9_|:.-]+>/g, '')
+    .replace(/<\|[^|]{1,40}\|>/g, '')
+    .replace(/\[\/?INST\]/gi, '')
+    .replace(/```/g, '');
 
   if (text.length > maxLen) {
     text = `${text.slice(0, maxLen - 1)}…`;

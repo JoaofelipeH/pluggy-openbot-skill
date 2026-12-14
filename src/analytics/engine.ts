@@ -5,11 +5,13 @@ import {
   formatBps,
   formatCentsToBrl,
   getTodayIsoInTimezone,
+  providerAmountToCents,
 } from '../money.js';
 import type { PluggySnapshot } from '../pluggy/client.js';
-import type {
-  NormalizedAccount,
-  NormalizedTransaction,
+import {
+  normalizeText,
+  type NormalizedAccount,
+  type NormalizedTransaction,
 } from '../pluggy/normalizer.js';
 import {
   formatDescriptionForPrivacy,
@@ -487,7 +489,13 @@ export function getCategoryBreakdown(
   const bounds = resolvePeriodBounds(opts.month, opts.timezone);
   const prevMonth = addMonthsToCompetence(bounds.competenceMonth, -1);
   const prevStart = `${prevMonth}-01`;
-  const prevEnd = `${prevMonth}-${String(daysInCompetenceMonth(prevMonth)).padStart(2, '0')}`;
+  const prevDaysInMonth = daysInCompetenceMonth(prevMonth);
+  // Em mês corrente, compara com o mesmo número de dias do mês anterior (comparação justa).
+  const prevComparisonDay = bounds.isCurrentMonth
+    ? Math.min(Math.max(1, bounds.daysElapsed), prevDaysInMonth)
+    : prevDaysInMonth;
+  const prevEnd = `${prevMonth}-${String(prevComparisonDay).padStart(2, '0')}`;
+  const hasCurrentData = bounds.daysElapsed > 0;
 
   const bankTxs = filterTxsByBank(snapshot.transactions, opts.bankKey).filter(
     (t) => !t.isIgnored && (t.ledgerKind === 'EXPENSE' || t.ledgerKind === 'REFUND'),
@@ -513,7 +521,11 @@ export function getCategoryBreakdown(
   const prevMap = new Map<string, { expense: number; refund: number }>();
 
   for (const tx of bankTxs) {
-    if (tx.effectiveDate >= bounds.periodStart && tx.effectiveDate <= bounds.periodEnd) {
+    if (
+      hasCurrentData &&
+      tx.effectiveDate >= bounds.periodStart &&
+      tx.effectiveDate <= bounds.periodEnd
+    ) {
       const entry = currMap.get(tx.category) ?? { expense: 0, refund: 0, count: 0, items: [] };
       if (tx.ledgerKind === 'EXPENSE') {
         entry.expense += tx.amountCents;
@@ -571,6 +583,7 @@ export function getCategoryBreakdown(
     securityNote: UNTRUSTED_DATA_SECURITY_NOTE,
     privacyMode: opts.privacyMode,
     period: bounds,
+    previousComparisonPeriod: { start: prevStart, end: prevEnd },
     totalExpenseCents,
     totalExpenseBrl: formatCentsToBrl(totalExpenseCents),
     categories: rawList.map((c) => ({
@@ -617,19 +630,31 @@ function buildInstallmentPlans(
       t.installmentNumber != null,
   );
 
-  // Agrupa por conta + compra + valor aproximado (arredondado para reais inteiros) + total parcelas
-  const groups = new Map<string, NormalizedTransaction[]>();
+  // Agrupa por conta + compra + total de parcelas e depois separa clusters por valor
+  // (tolerância de 1% / mínimo 2 centavos para não quebrar parcelas com centavos arredondados).
+  const baseGroups = new Map<string, NormalizedTransaction[]>();
   for (const tx of ccTxs) {
     const cleanMerchant = (tx.merchantName || tx.descriptionNormalized)
       .toUpperCase()
       .replace(/\s*\d+\s*\/\s*\d+\s*/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    const roundedReais = Math.round(tx.amountCents / 100);
-    const key = `${tx.accountId}|${cleanMerchant}|${tx.purchaseDate}|${tx.totalInstallments}|${roundedReais}`;
-    const list = groups.get(key) ?? [];
+    const baseKey = `${tx.accountId}|${cleanMerchant}|${tx.purchaseDate}|${tx.totalInstallments}`;
+    const list = baseGroups.get(baseKey) ?? [];
     list.push(tx);
-    groups.set(key, list);
+    baseGroups.set(baseKey, list);
+  }
+
+  const groups = new Map<string, NormalizedTransaction[]>();
+  for (const [baseKey, list] of baseGroups.entries()) {
+    const clusters: Array<{ refCents: number; items: NormalizedTransaction[] }> = [];
+    for (const tx of list) {
+      const tolerance = Math.max(2, Math.round(tx.amountCents * 0.01));
+      const cluster = clusters.find((c) => Math.abs(c.refCents - tx.amountCents) <= tolerance);
+      if (cluster) cluster.items.push(tx);
+      else clusters.push({ refCents: tx.amountCents, items: [tx] });
+    }
+    clusters.forEach((cluster, idx) => groups.set(`${baseKey}|${idx}`, cluster.items));
   }
 
   const plans: DetectedInstallmentPlan[] = [];
@@ -701,7 +726,13 @@ function buildInstallmentPlans(
 
 export function getCreditCardsReport(
   snapshot: PluggySnapshot,
-  opts: { month?: string; bankKey?: string; timezone: string; privacyMode: PrivacyMode },
+  opts: {
+    month?: string;
+    bankKey?: string;
+    timezone: string;
+    privacyMode: PrivacyMode;
+    referenceDate?: string;
+  },
 ) {
   const bounds = resolvePeriodBounds(opts.month, opts.timezone);
   const ccAccounts = filterAccountsByBank(snapshot.accounts, opts.bankKey).filter(
@@ -772,7 +803,13 @@ export function getCreditCardsReport(
   const subs = getSubscriptions(snapshot, {
     bankKey: opts.bankKey,
     privacyMode: opts.privacyMode,
+    timezone: opts.timezone,
+    referenceDate: opts.referenceDate,
   });
+  // A projeção de fatura futura do cartão só inclui recorrências cobradas no cartão.
+  const cardSubsMonthlyCents = subs.subscriptions
+    .filter((s) => s.source === 'Cartão')
+    .reduce((sum, s) => sum + s.monthlyCents, 0);
 
   const futureProjections = next6Months.map((fm) => {
     let installmentsCommittedCents = 0;
@@ -781,13 +818,13 @@ export function getCreditCardsReport(
       installmentsCommittedCents += p.futureMonths.get(fm) ?? 0;
       if (p.lastMonth === fm) plansEndingCount += 1;
     }
-    const totalCommittedCents = installmentsCommittedCents + subs.totalMonthlyCents;
+    const totalCommittedCents = installmentsCommittedCents + cardSubsMonthlyCents;
     return {
       month: fm,
       installmentsCents: installmentsCommittedCents,
       installmentsBrl: formatCentsToBrl(installmentsCommittedCents),
-      expectedSubscriptionsCents: subs.totalMonthlyCents,
-      expectedSubscriptionsBrl: formatCentsToBrl(subs.totalMonthlyCents),
+      expectedSubscriptionsCents: cardSubsMonthlyCents,
+      expectedSubscriptionsBrl: formatCentsToBrl(cardSubsMonthlyCents),
       totalCommittedCents,
       totalCommittedBrl: formatCentsToBrl(totalCommittedCents),
       plansEndingCount,
@@ -848,10 +885,32 @@ export function getCreditCardsReport(
   };
 }
 
+function subtractDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function normalizeMerchantKey(tx: NormalizedTransaction): string {
+  return normalizeText(tx.merchantName || tx.descriptionNormalized)
+    .replace(/[^A-Z0-9 ]+/g, ' ')
+    .replace(/\b\d{4,}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function getSubscriptions(
   snapshot: PluggySnapshot,
-  opts: { bankKey?: string; privacyMode: PrivacyMode },
+  opts: {
+    bankKey?: string;
+    privacyMode: PrivacyMode;
+    timezone?: string;
+    referenceDate?: string;
+  },
 ) {
+  const referenceDate = opts.referenceDate ?? getTodayIsoInTimezone(opts.timezone ?? 'America/Sao_Paulo');
+  const staleCutoffDate = subtractDaysIso(referenceDate, 60);
+
   const expenses = filterTxsByBank(snapshot.transactions, opts.bankKey).filter(
     (t) =>
       t.ledgerKind === 'EXPENSE' &&
@@ -861,21 +920,20 @@ export function getSubscriptions(
 
   const byMerchant = new Map<string, NormalizedTransaction[]>();
   for (const tx of expenses) {
-    const key = (tx.merchantName || tx.descriptionNormalized)
-      .toUpperCase()
-      .replace(/[^A-Z0-9 ]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const key = normalizeMerchantKey(tx);
     if (key.length < 3) continue;
-    const list = byMerchant.get(key) ?? [];
+    const originKey = tx.accountType === 'CREDIT_CARD' ? 'CC' : 'BANK';
+    const groupKey = `${originKey}|${key}`;
+    const list = byMerchant.get(groupKey) ?? [];
     list.push(tx);
-    byMerchant.set(key, list);
+    byMerchant.set(groupKey, list);
   }
 
   const detected: Array<{
     merchant: string;
     bankName: string;
     category: string;
+    source: 'Cartão' | 'Conta';
     monthlyCents: number;
     monthlyBrl: string;
     annualizedCents: number;
@@ -885,6 +943,7 @@ export function getSubscriptions(
     lastSeenDate: string;
     suspectedDuplicate: boolean;
   }> = [];
+  let staleIgnoredCount = 0;
 
   for (const [, txs] of byMerchant.entries()) {
     const months = new Map<string, NormalizedTransaction[]>();
@@ -895,18 +954,28 @@ export function getSubscriptions(
       months.set(m, list);
     }
 
-    const isKnownSubCat = txs[0].category === 'Assinaturas & Streaming';
-    if (months.size < 2 && !isKnownSubCat) continue;
+    // Recorrência exige pelo menos 2 meses distintos (mesmo para categoria de assinaturas).
+    if (months.size < 2) continue;
 
-    // Verifica consistência de valor (desvio máx ~20% entre a menor e maior parcela mensal)
+    const sortedByDate = [...txs].sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
+    const latest = sortedByDate[0];
+
+    // Assinaturas/cobranças sem ocorrência há mais de 60 dias não entram como ativas.
+    if (latest.effectiveDate < staleCutoffDate) {
+      staleIgnoredCount += 1;
+      continue;
+    }
+
+    const isKnownSubCat = txs[0].category === 'Assinaturas & Streaming';
     const amounts = txs.map((t) => t.amountCents).sort((a, b) => a - b);
     const median = amounts[Math.floor(amounts.length / 2)];
     if (median < 500) continue; // ignora micro-cobranças < R$ 5
     const min = amounts[0];
     const max = amounts[amounts.length - 1];
-    if (!isKnownSubCat && max > min * 1.25) continue;
+    const tolerance = isKnownSubCat ? 1.35 : 1.25;
+    if (max > min * tolerance) continue;
 
-    // Suspeita de duplicidade: 2+ cobranças de valor igual no mesmo mês
+    // Suspeita de duplicidade: 2+ cobranças de valor igual no mesmo mês.
     let suspectedDuplicate = false;
     for (const monthTxs of months.values()) {
       if (monthTxs.length >= 2) {
@@ -917,9 +986,6 @@ export function getSubscriptions(
       }
     }
 
-    const sortedByDate = [...txs].sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
-    const latest = sortedByDate[0];
-
     detected.push({
       merchant: formatDescriptionForPrivacy(
         latest.merchantName || latest.descriptionRaw,
@@ -928,6 +994,7 @@ export function getSubscriptions(
       ),
       bankName: latest.bankName,
       category: latest.category,
+      source: latest.accountType === 'CREDIT_CARD' ? 'Cartão' : 'Conta',
       monthlyCents: median,
       monthlyBrl: formatCentsToBrl(median),
       annualizedCents: median * 12,
@@ -945,19 +1012,46 @@ export function getSubscriptions(
   return {
     securityNote: UNTRUSTED_DATA_SECURITY_NOTE,
     privacyMode: opts.privacyMode,
+    referenceDate,
     count: detected.length,
     totalMonthlyCents,
     totalMonthlyBrl: formatCentsToBrl(totalMonthlyCents),
     totalAnnualizedCents: totalMonthlyCents * 12,
     totalAnnualizedBrl: formatCentsToBrl(totalMonthlyCents * 12),
     suspectedDuplicatesCount: detected.filter((d) => d.suspectedDuplicate).length,
+    staleIgnoredCount,
     subscriptions: detected,
   };
 }
 
+function getReferenceMonthlyIncomeCents(
+  snapshot: PluggySnapshot,
+  opts: { bankKey?: string },
+  competenceMonth: string,
+  fallbackIncomeCents: number,
+): number {
+  const prev3Months = [1, 2, 3].map((d) => addMonthsToCompetence(competenceMonth, -d));
+  const byMonth = new Map<string, number>();
+  for (const tx of filterTxsByBank(snapshot.transactions, opts.bankKey)) {
+    if (tx.isIgnored || tx.ledgerKind !== 'INCOME') continue;
+    const m = tx.effectiveDate.slice(0, 7);
+    if (!prev3Months.includes(m)) continue;
+    byMonth.set(m, (byMonth.get(m) ?? 0) + tx.amountCents);
+  }
+  if (byMonth.size === 0) return fallbackIncomeCents;
+  const total = Array.from(byMonth.values()).reduce((sum, v) => sum + v, 0);
+  return Math.round(total / byMonth.size);
+}
+
 export function detectFinancialLeaks(
   snapshot: PluggySnapshot,
-  opts: { month?: string; bankKey?: string; timezone: string; privacyMode: PrivacyMode },
+  opts: {
+    month?: string;
+    bankKey?: string;
+    timezone: string;
+    privacyMode: PrivacyMode;
+    referenceDate?: string;
+  },
 ) {
   const bounds = resolvePeriodBounds(opts.month, opts.timezone);
   const summary = getMonthSummary(snapshot, opts);
@@ -987,33 +1081,47 @@ export function detectFinancialLeaks(
     }
   }
 
-  // 2) Picos de categoria vs média dos últimos 3 meses
+  // 2) Picos de categoria vs média líquida dos últimos 3 meses
   const prev3Months = [1, 2, 3].map((d) => addMonthsToCompetence(bounds.competenceMonth, -d));
   const histByCat = new Map<string, number>();
   const currByCat = new Map<string, number>();
+  const availableHistMonths = new Set<string>();
 
   for (const tx of filterTxsByBank(snapshot.transactions, opts.bankKey)) {
-    if (tx.isIgnored || tx.ledgerKind !== 'EXPENSE') continue;
+    if (tx.isIgnored) continue;
     const m = tx.effectiveDate.slice(0, 7);
     if (tx.effectiveDate >= bounds.periodStart && tx.effectiveDate <= bounds.periodEnd) {
-      currByCat.set(tx.category, (currByCat.get(tx.category) ?? 0) + tx.amountCents);
+      const delta = tx.ledgerKind === 'EXPENSE' ? tx.amountCents : tx.ledgerKind === 'REFUND' ? -tx.amountCents : 0;
+      if (delta !== 0) currByCat.set(tx.category, (currByCat.get(tx.category) ?? 0) + delta);
     } else if (prev3Months.includes(m)) {
-      histByCat.set(tx.category, (histByCat.get(tx.category) ?? 0) + tx.amountCents);
+      availableHistMonths.add(m);
+      const delta = tx.ledgerKind === 'EXPENSE' ? tx.amountCents : tx.ledgerKind === 'REFUND' ? -tx.amountCents : 0;
+      if (delta !== 0) histByCat.set(tx.category, (histByCat.get(tx.category) ?? 0) + delta);
     }
   }
 
-  for (const [cat, currCents] of currByCat.entries()) {
-    const histTotal = histByCat.get(cat) ?? 0;
-    if (histTotal === 0) continue;
-    const avg3mCents = Math.round(histTotal / 3);
-    const excessCents = currCents - avg3mCents;
+  const histMonthsDivisor = Math.max(1, availableHistMonths.size);
+  for (const [cat, rawCurrCents] of currByCat.entries()) {
+    const currCents = Math.max(0, rawCurrCents);
+    const histTotal = Math.max(0, histByCat.get(cat) ?? 0);
+    if (histTotal === 0 || currCents === 0) continue;
+    const avg3mCents = Math.round(histTotal / histMonthsDivisor);
+    if (avg3mCents === 0) continue;
+    const isPartialCurrentMonth =
+      bounds.isCurrentMonth && bounds.daysElapsed > 0 && bounds.daysElapsed < bounds.daysInMonth;
+    const projectedCurrCents = isPartialCurrentMonth
+      ? Math.round((currCents * bounds.daysInMonth) / bounds.daysElapsed)
+      : currCents;
+    const excessCents = projectedCurrCents - avg3mCents;
     const spikeBps = calculateRateBps(excessCents, avg3mCents);
     if (spikeBps >= 2500 && excessCents >= 8000) {
       alerts.push({
         severity: spikeBps >= 6000 ? 'HIGH' : 'MEDIUM',
         type: 'CATEGORY_SPIKE',
         title: `Pico em ${cat}: +${formatBps(spikeBps)} acima da média de 3 meses`,
-        detail: `Você gastou ${formatCentsToBrl(currCents)} neste período contra uma média de ${formatCentsToBrl(avg3mCents)}/mês. Voltar à média economizaria ${formatCentsToBrl(excessCents)}/mês.`,
+        detail: isPartialCurrentMonth
+          ? `No ritmo atual, ${cat} deve fechar em ${formatCentsToBrl(projectedCurrCents)} contra média de ${formatCentsToBrl(avg3mCents)}/mês (parcial atual: ${formatCentsToBrl(currCents)}). Voltar à média liberaria ${formatCentsToBrl(excessCents)}/mês.`
+          : `Você gastou ${formatCentsToBrl(currCents)} neste período contra uma média de ${formatCentsToBrl(avg3mCents)}/mês. Voltar à média liberaria ${formatCentsToBrl(excessCents)}/mês.`,
         potentialMonthlySavingsCents: excessCents,
         potentialMonthlySavingsBrl: formatCentsToBrl(excessCents),
       });
@@ -1034,39 +1142,45 @@ export function detectFinancialLeaks(
     }
   }
 
-  // 4) Ritmo projetado acima da receita
+  const referenceIncomeCents = getReferenceMonthlyIncomeCents(
+    snapshot,
+    opts,
+    bounds.competenceMonth,
+    summary.competence.totalIncomeCents,
+  );
+
+  // 4) Ritmo projetado acima da receita de referência
   if (
     bounds.isCurrentMonth &&
-    summary.competence.totalIncomeCents > 0 &&
-    summary.competence.projectedMonthExpenseCents > summary.competence.totalIncomeCents
+    referenceIncomeCents > 0 &&
+    summary.competence.projectedMonthExpenseCents > referenceIncomeCents
   ) {
-    const deficitCents =
-      summary.competence.projectedMonthExpenseCents - summary.competence.totalIncomeCents;
+    const deficitCents = summary.competence.projectedMonthExpenseCents - referenceIncomeCents;
     alerts.push({
       severity: 'HIGH',
       type: 'PACE_OVER_INCOME',
       title: 'Ritmo diário de gastos acima da receita do mês',
-      detail: `No ritmo atual (${summary.competence.dailyAverageExpenseBrl}/dia), o mês fecha em ${summary.competence.projectedMonthExpenseBrl} contra ${summary.competence.totalIncomeBrl} de entradas (déficit projetado de ${formatCentsToBrl(deficitCents)}).`,
+      detail: `No ritmo atual (${summary.competence.dailyAverageExpenseBrl}/dia), o mês fecha em ${summary.competence.projectedMonthExpenseBrl} contra receita de referência de ${formatCentsToBrl(referenceIncomeCents)} (déficit projetado de ${formatCentsToBrl(deficitCents)}).`,
       potentialMonthlySavingsCents: deficitCents,
       potentialMonthlySavingsBrl: formatCentsToBrl(deficitCents),
     });
   }
 
-  // 5) Comprometimento alto de parcelas no próximo mês
+  // 5) Comprometimento alto de parcelas/assinaturas de cartão no próximo mês
   const nextMonth = cards.future6MonthsProjection[0];
   if (
     nextMonth &&
-    summary.competence.totalIncomeCents > 0 &&
-    calculateRateBps(nextMonth.totalCommittedCents, summary.competence.totalIncomeCents) >= 3500
+    referenceIncomeCents > 0 &&
+    calculateRateBps(nextMonth.totalCommittedCents, referenceIncomeCents) >= 3500
   ) {
     const pct = formatBps(
-      calculateRateBps(nextMonth.totalCommittedCents, summary.competence.totalIncomeCents),
+      calculateRateBps(nextMonth.totalCommittedCents, referenceIncomeCents),
     );
     alerts.push({
       severity: 'HIGH',
       type: 'HIGH_INSTALLMENT_COMMITMENT',
       title: `Próxima fatura (${nextMonth.month}) já compromete ${pct} da sua receita`,
-      detail: `Você já tem ${nextMonth.totalCommittedBrl} travados em parcelas e assinaturas para ${nextMonth.month} antes mesmo de fazer compras novas.`,
+      detail: `Você já tem ${nextMonth.totalCommittedBrl} travados em parcelas e assinaturas do cartão para ${nextMonth.month} antes mesmo de fazer compras novas (receita de referência: ${formatCentsToBrl(referenceIncomeCents)}).`,
       potentialMonthlySavingsCents: 0,
       potentialMonthlySavingsBrl: formatCentsToBrl(0),
     });
@@ -1077,6 +1191,8 @@ export function detectFinancialLeaks(
   return {
     securityNote: UNTRUSTED_DATA_SECURITY_NOTE,
     period: bounds,
+    referenceMonthlyIncomeCents: referenceIncomeCents,
+    referenceMonthlyIncomeBrl: formatCentsToBrl(referenceIncomeCents),
     alertsCount: alerts.length,
     totalPotentialMonthlySavingsCents: totalPotentialSavingsCents,
     totalPotentialMonthlySavingsBrl: formatCentsToBrl(totalPotentialSavingsCents),
@@ -1101,8 +1217,8 @@ export function searchTransactions(
 ) {
   const q = opts.query?.trim().toLowerCase() ?? '';
   const catFilter = opts.category?.trim().toLowerCase() ?? '';
-  const minCents = opts.minAmountBrl != null ? Math.round(opts.minAmountBrl * 100) : null;
-  const maxCents = opts.maxAmountBrl != null ? Math.round(opts.maxAmountBrl * 100) : null;
+  const minCents = opts.minAmountBrl != null ? providerAmountToCents(opts.minAmountBrl) : null;
+  const maxCents = opts.maxAmountBrl != null ? providerAmountToCents(opts.maxAmountBrl) : null;
   const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
 
   const filtered = filterTxsByBank(snapshot.transactions, opts.bankKey)
@@ -1199,7 +1315,7 @@ export function generateBriefing(
   const heading =
     opts.type === 'monthly'
       ? `# Fechamento Financeiro — ${summary.period.competenceMonth}`
-      : `# Revisão Semanal CFO — ${summary.period.periodStart} a ${summary.period.periodEnd}`;
+      : `# Revisão CFO (mês até agora) — ${summary.period.periodStart} a ${summary.period.periodEnd}`;
 
   lines.push(heading);
   lines.push('');

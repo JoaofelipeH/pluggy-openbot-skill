@@ -1,6 +1,6 @@
 import { PluggyClient } from 'pluggy-sdk';
-import type { AppConfig } from '../config.js';
-import { providerAmountToCents } from '../money.js';
+import { resolvePluggyCredentials, type AppConfig } from '../config.js';
+import { formatDateInTimezone, providerAmountToCents } from '../money.js';
 import {
   applyAntiDoubleCount,
   normalizeAccounts,
@@ -26,7 +26,7 @@ export interface PluggySnapshot {
 
 export class PluggyDataClient {
   private readonly sdk: PluggyClient;
-  private cache: { expiresAt: number; snapshot: PluggySnapshot } | null = null;
+  private cache: { expiresAt: number; signature: string; snapshot: PluggySnapshot } | null = null;
   private inflight: Promise<PluggySnapshot> | null = null;
 
   constructor(private readonly config: AppConfig) {
@@ -40,18 +40,31 @@ export class PluggyDataClient {
     this.cache = null;
   }
 
+  private resolveItemIds(): string[] {
+    const fromStore = resolvePluggyCredentials().itemIds;
+    return Array.from(new Set([...this.config.pluggyItemIds, ...fromStore]));
+  }
+
   async getSnapshot(forceRefresh = false): Promise<PluggySnapshot> {
-    if (!forceRefresh && this.cache && Date.now() < this.cache.expiresAt) {
+    const itemIds = this.resolveItemIds();
+    const signature = itemIds.join(',');
+    if (
+      !forceRefresh &&
+      this.cache &&
+      this.cache.signature === signature &&
+      Date.now() < this.cache.expiresAt
+    ) {
       return this.cache.snapshot;
     }
     if (this.inflight) {
       return this.inflight;
     }
 
-    this.inflight = this.fetchFreshSnapshot()
+    this.inflight = this.fetchFreshSnapshot(itemIds)
       .then((snapshot) => {
         this.cache = {
           expiresAt: Date.now() + this.config.cacheTtlMs,
+          signature,
           snapshot,
         };
         return snapshot;
@@ -63,15 +76,16 @@ export class PluggyDataClient {
     return this.inflight;
   }
 
-  private async fetchFreshSnapshot(): Promise<PluggySnapshot> {
-    const fromDate = new Date(Date.now() - this.config.historyDays * 86_400_000)
-      .toISOString()
-      .slice(0, 10);
+  private async fetchFreshSnapshot(itemIds: string[]): Promise<PluggySnapshot> {
+    const fromDate = formatDateInTimezone(
+      new Date(Date.now() - this.config.historyDays * 86_400_000),
+      this.config.timezone,
+    );
 
     const itemsSummary: PluggySnapshot['items'] = [];
     const rawAccountsAll: Parameters<typeof normalizeAccounts>[0] = [];
 
-    for (const itemId of this.config.pluggyItemIds) {
+    for (const itemId of itemIds) {
       const [item, accountsRes] = await Promise.all([
         this.sdk.fetchItem(itemId),
         this.sdk.fetchAccounts(itemId),
@@ -115,7 +129,7 @@ export class PluggyDataClient {
           try {
             const billsRes = await this.sdk.fetchCreditCardBills(account.id);
             for (const b of billsRes.results) {
-              const dueDate = new Date(b.dueDate).toISOString().slice(0, 10);
+              const dueDate = formatDateInTimezone(b.dueDate, this.config.timezone);
               const competenceMonth = dueDate.slice(0, 7);
               billMonthById.set(b.id, competenceMonth);
               bills.push({
@@ -143,6 +157,7 @@ export class PluggyDataClient {
           account,
           rawTransactions: rawTxs,
           billMonthById,
+          timezone: this.config.timezone,
         });
         allTransactions.push(...normalized);
       }),

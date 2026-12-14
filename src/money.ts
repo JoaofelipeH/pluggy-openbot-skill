@@ -49,13 +49,29 @@ export function formatBps(bps: number): string {
   return `${pct}%`;
 }
 
-export function getTodayIsoInTimezone(timezone: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
+/**
+ * Converte uma data (Date ou string ISO) para YYYY-MM-DD no fuso informado.
+ * Importante: nunca usar toISOString().slice(0, 10) para datas bancárias,
+ * pois isso corta em UTC e desloca transações noturnas no Brasil para o dia/mês seguinte.
+ */
+export function formatDateInTimezone(dateInput: Date | string, timezone: string): string {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(date.getTime())) {
+    throw new RangeError(`Data inválida recebida da Pluggy: ${String(dateInput)}`);
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+export function getTodayIsoInTimezone(timezone: string): string {
+  return formatDateInTimezone(new Date(), timezone);
 }
 
 export function addMonthsToCompetence(competenceMonth: string, deltaMonths: number): string {

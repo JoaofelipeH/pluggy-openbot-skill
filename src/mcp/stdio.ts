@@ -14,4 +14,9 @@ export async function startStdioServer(
   console.error(
     `[pluggy-mcp] Servidor MCP stdio pronto (${config.pluggyItemIds.length} item(ns), privacidade=${config.privacyMode})`,
   );
+  if (config.pluggyItemIds.length === 0) {
+    console.error(
+      '[pluggy-mcp] Nenhuma conta conectada ainda. Rode `pluggy-connect` (ou `npm run connect`) para conectar pelo navegador.',
+    );
+  }
 }
