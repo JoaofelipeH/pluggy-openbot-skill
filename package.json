@@ -1,0 +1,54 @@
+{
+  "name": "pluggy-openfinance-mcp",
+  "version": "0.1.0",
+  "description": "Servidor MCP open-source (somente leitura) para Open Finance Brasil via Pluggy, com suporte a stdio + Streamable HTTP, motor financeiro determinístico em centavos e agente CFO pessoal.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "pluggy-mcp": "dist/index.js",
+    "pluggy-briefing": "dist/cli/briefing.js"
+  },
+  "files": [
+    "dist",
+    "agent",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start:stdio": "node dist/index.js --stdio",
+    "start:http": "node dist/index.js --http",
+    "dev:stdio": "tsx src/index.ts --stdio",
+    "dev:http": "tsx src/index.ts --http",
+    "briefing": "node dist/cli/briefing.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "open-finance",
+    "pluggy",
+    "brasil",
+    "fintech",
+    "personal-finance",
+    "openbot"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dotenv": "^16.4.7",
+    "pluggy-sdk": "^0.98.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}
