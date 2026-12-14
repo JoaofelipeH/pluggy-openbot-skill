@@ -21,22 +21,12 @@ O jeito recomendado é **local e sob demanda**:
 
 ## 0. Prompt pronto para o agente orquestrador do OpenBot
 
-Se você quiser que um bot/orquestrador do OpenBot monte tudo, envie algo como:
+O prompt completo, pronto para copiar e colar no agente orquestrador, está em
+[`agent/openbot-bootstrap-prompt.md`](./openbot-bootstrap-prompt.md).
 
-```text
-Configure o bot "CFO Pessoal" para usar a skill pluggy-cfo (agent/skills/pluggy-cfo/SKILL.md)
-e o MCP local pluggy-openfinance-mcp via stdio.
-
-Antes de instalar ou conectar qualquer coisa, pergunte ao usuário:
-1) se ele já tem conta/aplicação na Pluggy (dashboard.pluggy.ai);
-2) se ele já conectou alguma conta ou cartão na Pluggy ou se esta seria a primeira conexão.
-
-Não peça clientSecret nem itemId completo no chat. Se faltar conta/credenciais, oriente a criar no
-dashboard da Pluggy. Depois rode o fluxo local de conexão pelo navegador (pluggy-connect), valide
-com contas_e_saldos e crie as Rotinas de revisão semanal, alerta de fechamento e fechamento mensal.
-```
-
-A skill `pluggy-cfo` também contém essa regra de perguntar antes de conectar.
+Ele inclui as perguntas obrigatórias de onboarding (conta na Pluggy e se já conectou alguma
+conta), o fluxo local de conexão pelo navegador, a criação do bot/skill/Routines e a regra de
+somente leitura.
 
 ---
 

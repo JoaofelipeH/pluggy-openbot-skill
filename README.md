@@ -122,6 +122,9 @@ A skill contém:
 - roteiro de uso das tools;
 - uso das **Routines nativas do OpenBot** para revisões/alertas.
 
+Prompt pronto para enviar ao agente orquestrador do OpenBot (instalação + conexão + bot + rotinas):
+[`agent/openbot-bootstrap-prompt.md`](./agent/openbot-bootstrap-prompt.md).
+
 ---
 
 ## Testes
