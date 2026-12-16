@@ -114,6 +114,7 @@ function parseFlags(argv: string[]) {
   };
   const portRaw = get('--port');
   const timeoutRaw = get('--timeout');
+  const clientUserIdRaw = get('--client-user-id');
   const port = portRaw != null ? Number(portRaw) : 0;
   const timeoutSeconds = timeoutRaw != null ? Number(timeoutRaw) : 900;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -122,9 +123,12 @@ function parseFlags(argv: string[]) {
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 30) {
     throw new Error('--timeout deve ser >= 30 (segundos).');
   }
+  const clientUserId = clientUserIdRaw?.trim() || `pluggy-openfinance-mcp-${randomBytes(8).toString('hex')}`;
   return {
     port,
     timeoutMs: timeoutSeconds * 1000,
+    clientUserId,
+    avoidDuplicates: argv.includes('--avoid-duplicates'),
     noOpen: argv.includes('--no-open'),
     includeSandbox: argv.includes('--sandbox'),
     help: argv.includes('--help') || argv.includes('-h'),
@@ -138,6 +142,7 @@ function setupPage(state: string, storePath: string): string {
 <p>Informe o <strong>Client ID</strong> e o <strong>Client Secret</strong> do seu aplicativo na
 <a href="https://dashboard.pluggy.ai/" target="_blank" rel="noreferrer">Dashboard da Pluggy</a>.</p>
 <p class="muted">As credenciais ficam somente neste computador, em <code>${escapeHtml(storePath)}</code> (permissão 0600) e nunca são enviadas para outro servidor além da API da Pluggy.</p>
+<p class="muted"><strong>Demo/MeuPluggy:</strong> o aviso “Aplicação demo” é da aplicação Pluggy; os dados bancários conectados são reais. Para uso comercial/produção, use uma aplicação de produção no Dashboard.</p>
 <form method="POST" action="/setup?state=${encodeURIComponent(state)}">
   <label for="clientId">Client ID</label>
   <input id="clientId" name="clientId" autocomplete="off" required>
@@ -195,7 +200,7 @@ A senha do banco é digitada apenas no widget da Pluggy.</p>
             body: JSON.stringify({ itemId: itemId })
           });
           if (!res.ok) { fail('Falha ao salvar o itemId localmente.'); return; }
-          statusEl.textContent = 'Conexão salva com sucesso! Você já pode fechar esta aba e voltar ao OpenBot.';
+          statusEl.textContent = 'Conexão salva com sucesso! Você já pode fechar esta aba e voltar ao OpenBot. Para conectar outro banco, rode o comando pluggy-connect novamente.';
           errorEl.style.display = 'none';
         } catch (err) {
           fail('Falha de comunicação com o processo local.');
@@ -222,10 +227,15 @@ async function main(): Promise<void> {
   const flags = parseFlags(process.argv.slice(2));
   if (flags.help) {
     console.log(`Uso: pluggy-connect [--port 3334] [--no-open] [--sandbox] [--timeout 900]
+                         [--client-user-id ID] [--avoid-duplicates]
 
 Abre um servidor temporário em 127.0.0.1 (somente durante a conexão), mostra o
 Pluggy Connect no navegador e salva as credenciais/itemId em
 ${getLocalStorePath()}.
+
+Por padrão cada execução usa um clientUserId único (para conectar vários bancos
+sem ITEM_USER_ALREADY_EXISTS) e não bloqueia duplicidades. Rode novamente para
+cada banco.
 `);
     return;
   }
@@ -299,8 +309,10 @@ ${getLocalStorePath()}.
             clientSecret: credentials.clientSecret,
           });
           const { accessToken } = await sdk.createConnectToken(undefined, {
-            clientUserId: 'pluggy-openfinance-mcp-local',
-            avoidDuplicates: true,
+            // clientUserId único por tentativa evita ITEM_USER_ALREADY_EXISTS ao conectar
+            // vários bancos/itens (ex.: MeuPluggy) na mesma conta Pluggy.
+            clientUserId: flags.clientUserId,
+            avoidDuplicates: flags.avoidDuplicates,
           });
           sendHtml(
             res,

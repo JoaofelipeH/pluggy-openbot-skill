@@ -92,7 +92,13 @@ npm run connect
 
 No primeiro uso, o `connect` abre uma página local em `127.0.0.1` para informar seu `Client ID` e
 `Client Secret` da [Pluggy Dashboard](https://dashboard.pluggy.ai). Rode `npm run connect` novamente
-para cada banco. Nada é salvo no repositório.
+para cada banco (cada execução usa um `clientUserId` único para suportar múltiplas conexões/MeuPluggy).
+Nada é salvo no repositório.
+
+> O pacote ainda não está publicado no npm; use o clone local (`node dist/index.js` e
+> `node dist/cli/connect.js`). O `npx -y -p pluggy-openfinance-mcp ...` só funciona após publicar.
+> Se usar a aplicação demo/MeuPluggy da Pluggy, o aviso “Aplicação demo” é da Pluggy, mas os dados
+> conectados são reais; para uso comercial/produção, use uma aplicação de produção.
 
 ### Rodando o MCP via `stdio` (padrão)
 

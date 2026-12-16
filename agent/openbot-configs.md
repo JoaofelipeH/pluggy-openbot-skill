@@ -38,10 +38,13 @@ npm run build
 
 # abre o Pluggy Connect no navegador da máquina
 npm run connect
-
-# ou, se estiver usando o pacote publicado:
-npx -y -p pluggy-openfinance-mcp pluggy-connect
+# ou, diretamente:
+node dist/cli/connect.js
 ```
+
+> O pacote **ainda não está publicado no npm**. Enquanto isso, use o clone local (`npm run connect`
+> ou `node <caminho-do-clone>/dist/cli/connect.js`). O comando via `npx -y -p pluggy-openfinance-mcp
+> pluggy-connect` só funciona depois de publicar o pacote no npm.
 
 O comando:
 
@@ -50,16 +53,26 @@ O comando:
 3. gera um **Connect Token** de curta duração no backend local e abre o Pluggy Connect;
 4. ao concluir o login do banco, salva o `itemId` em
    `~/.config/pluggy-openfinance-mcp/config.json` (diretório `0700`, arquivo `0600`);
-5. encerra o processo. Rode novamente para conectar outro banco (Nubank, Itaú, Mercado Pago etc.).
+5. encerra o processo. **Rode o comando novamente para cada banco** (Nubank, Itaú, Mercado Pago etc.).
+   Cada execução gera um `clientUserId` único e usa `avoidDuplicates: false` por padrão, evitando
+   `ITEM_USER_ALREADY_EXISTS` no fluxo MeuPluggy ao conectar o segundo banco.
 
 Opções úteis:
 
 ```bash
-pluggy-connect --no-open              # não tenta abrir o navegador; imprime a URL local
-pluggy-connect --port 3334            # porta fixa (útil se houver allowlist de domínios no Connect)
-pluggy-connect --sandbox              # mostra conectores sandbox (testes)
-pluggy-connect --timeout 900          # tempo máximo de espera em segundos
+node dist/cli/connect.js --no-open              # não tenta abrir o navegador; imprime a URL local
+node dist/cli/connect.js --port 3334            # porta fixa (útil para allowlist/túnel)
+node dist/cli/connect.js --sandbox              # mostra conectores sandbox (testes)
+node dist/cli/connect.js --timeout 900          # tempo máximo de espera em segundos
+node dist/cli/connect.js --client-user-id ID    # opcional: fixa clientUserId (avançado)
+node dist/cli/connect.js --avoid-duplicates     # opcional: bloqueia duplicidades no mesmo clientUserId
 ```
+
+> **Demo/MeuPluggy não é dado de teste.** Se a aplicação configurada na Pluggy for a demo e o
+> widget mostrar “Aplicação demo. Proibido o uso comercial.”, os dados bancários conectados ainda
+> são **reais** via Open Finance (passando pelo Pluggy Passport/MeuPluggy). Para uso comercial ou
+> para conectar Itaú/Mercado Pago diretamente no widget, use uma aplicação de produção própria no
+> Dashboard da Pluggy.
 
 Se o aplicativo Pluggy tiver **Allowed Connect domains** restrito, adicione
 `http://127.0.0.1:3334` (ou a porta escolhida) à lista, ou remova a restrição.
@@ -67,20 +80,30 @@ Se o aplicativo Pluggy tiver **Allowed Connect domains** restrito, adicione
 Para guardar o estado local em outro diretório (ex.: volume persistente do OpenBot/workspace),
 defina `PLUGGY_MCP_DATA_DIR=/caminho/seguro` tanto no `pluggy-connect` quanto no MCP.
 
-### Abrindo pelo computador/navegador do OpenBot
+### Abrindo pelo computador/navegador do OpenBot (inclusive servidor/VM headless)
 
-O OpenBot pode rodar o conector em background e abrir a URL no browser dele:
+O OpenBot pode rodar o conector em background e abrir a URL no browser dele. Use o clone local:
 
 ```bash
-nohup npx -y -p pluggy-openfinance-mcp pluggy-connect --no-open > /tmp/pluggy-connect.log 2>&1 &
+nohup node dist/cli/connect.js --no-open --port 3334 > /tmp/pluggy-connect.log 2>&1 &
 sleep 2
 cat /tmp/pluggy-connect.log
-# abra no navegador a URL http://127.0.0.1:<porta>/?state=...
+# abra no navegador a URL http://127.0.0.1:3334/?state=...
 ```
 
-Se o MCP roda em outro container que não enxerga o `127.0.0.1` do navegador, rode o
-`pluggy-connect` na mesma máquina/container do navegador e aponte ambos para o mesmo
-`PLUGGY_MCP_DATA_DIR`.
+Se o OpenBot/Orca roda em servidor/VM Oracle sem interface gráfica acessível, o `127.0.0.1:3334` é
+da VM/container. Para o usuário abrir do próprio aparelho:
+
+- crie um **túnel SSH temporário** (`ssh -L 3334:127.0.0.1:3334 ubuntu@IP_DA_VM`) ou um link
+  temporário de port-forward para a porta `3334`, abra a URL local no navegador do usuário e
+  conclua o Pluggy Connect;
+- **encerre o túnel/link após a conexão**; o MCP depois lê os `itemId`s direto do config local e
+  não depende mais do túnel;
+- em servidor com `Allowed Connect domains` restrito, libere a origem pública usada no túnel
+  (ex.: `https://SEU-TUNEL` ou `http://127.0.0.1:3334`).
+
+Se o navegador e o MCP estiverem em containers diferentes, rode o `connect` na mesma máquina do
+navegador e aponte ambos para o mesmo `PLUGGY_MCP_DATA_DIR`.
 
 ---
 
@@ -94,25 +117,27 @@ colocar segredo no JSON do cliente.
 Adicione o MCP como app local (`stdio`) ou use o manifesto do plugin com a skill. Exemplo de
 configuração:
 
-```json
-{
-  "mcpServers": {
-    "open-finance": {
-      "command": "npx",
-      "args": ["-y", "pluggy-openfinance-mcp"]
-    }
-  }
-}
-```
-
-Em checkout local:
+Enquanto o pacote não estiver no npm, use o clone local já compilado (`npm install && npm run build`):
 
 ```json
 {
   "mcpServers": {
     "open-finance": {
       "command": "node",
-      "args": ["/home/ubuntu/projetos/pluggy-mcp/dist/index.js"]
+      "args": ["/caminho/para/pluggy-openbot-skill/dist/index.js"]
+    }
+  }
+}
+```
+
+Depois de publicar no npm, a alternativa é:
+
+```json
+{
+  "mcpServers": {
+    "open-finance": {
+      "command": "npx",
+      "args": ["-y", "pluggy-openfinance-mcp"]
     }
   }
 }

@@ -80,28 +80,40 @@ permissão `0600` em `~/.config/pluggy-openfinance-mcp/config.json` (ou em `PLUG
 ### Quando o MCP ainda não tem contas conectadas
 
 Use o terminal/computer do OpenBot para rodar o conector local (processo temporário, some ao
-terminar; não é um servidor permanente):
+terminar; não é um servidor permanente). Prefira o clone local já compilado; o pacote pode ainda
+não estar publicado no npm:
 
 ```bash
-# inicia o connect local em background e mostra a URL local com o state
-nohup npx -y -p pluggy-openfinance-mcp pluggy-connect --no-open > /tmp/pluggy-connect.log 2>&1 &
+# dentro do clone local (ou usando o caminho absoluto do dist/cli/connect.js)
+nohup node dist/cli/connect.js --no-open --port 3334 > /tmp/pluggy-connect.log 2>&1 &
+# alternativa: nohup npm run connect -- --no-open --port 3334 > /tmp/pluggy-connect.log 2>&1 &
+# só use npx se o pacote estiver publicado no npm:
+# nohup npx -y -p pluggy-openfinance-mcp pluggy-connect --no-open --port 3334 > /tmp/pluggy-connect.log 2>&1 &
 sleep 2
 cat /tmp/pluggy-connect.log
 ```
 
-1. Leia a URL `http://127.0.0.1:<porta>/?state=...` do log.
+1. Leia a URL `http://127.0.0.1:3334/?state=...` do log.
 2. Abra essa URL no navegador do OpenBot (ou peça ao usuário para abrir no navegador da máquina).
 3. Se a página pedir Client ID/Secret, o usuário preenche no formulário local; se não, o Pluggy
    Connect abre direto.
 4. O usuário escolhe o banco (Nubank, Itaú, Mercado Pago etc.) e conclui o login no widget da Pluggy.
-5. Ao retornar `onSuccess`, o `itemId` é salvo automaticamente no armazenamento local. Repita o
-   comando para conectar outro banco.
-6. Depois confirme com `contas_e_saldos` que as contas apareceram.
+5. Ao retornar `onSuccess`, o `itemId` é salvo automaticamente no armazenamento local.
+6. **Para cada banco adicional, rode o comando novamente.** Cada execução gera um `clientUserId`
+   único e não usa `avoidDuplicates`, evitando `ITEM_USER_ALREADY_EXISTS` no MeuPluggy; não é
+   necessário copiar/editar conectores da Pluggy.
+7. Depois confirme com `contas_e_saldos` que as contas apareceram.
 
-Se a página mostrar `CONNECT_EMBED_ORIGIN_NOT_ALLOWED`, oriente o usuário a adicionar a origem
-`http://127.0.0.1:<porta>` nos domínios permitidos do Connect no Dashboard da Pluggy (ou remover a
-restrição). Se o navegador não puder abrir `127.0.0.1` do container, rode o `pluggy-connect` no
-terminal do host/na mesma máquina do navegador e defina o mesmo `PLUGGY_MCP_DATA_DIR` para o MCP.
+**OpenBot/Orca em servidor/VM headless:** o usuário não enxerga `127.0.0.1` da VM. Use
+`--no-open --port 3334`, compartilhe a URL via **túnel SSH temporário** (ex.:
+`ssh -L 3334:127.0.0.1:3334 usuario@servidor`) ou link temporário de port-forward, e **encerre o
+túnel após a conexão**. A leitura posterior não depende dele. Se houver `Allowed Connect domains`
+restrito, libere a origem usada no túnel.
+
+**Demo/MeuPluggy:** se a aplicação Pluggy for a demo e aparecer “Aplicação demo. Proibido o uso
+comercial.”, **não é dado de teste** — os dados conectados são reais via Open Finance/Pluggy
+Passport. Explique isso ao usuário. Para uso comercial/produção ou para conectar Itaú/Mercado Pago
+direto no widget, oriente a criar/usar uma aplicação de produção no Dashboard da Pluggy.
 
 > Alguns bancos com autorização pendente podem não chamar `onSuccess` imediatamente; se a conexão
 > ficar pendente, tente novamente após concluir a autorização no app do banco.
